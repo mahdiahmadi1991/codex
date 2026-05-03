@@ -5808,6 +5808,45 @@ async fn build_initial_context_trims_skill_metadata_from_context_window_budget()
     );
 }
 
+#[tokio::test]
+async fn build_initial_context_omits_context_enrichment_in_vanilla_mode() {
+    let (session, mut turn_context) = make_session_and_context().await;
+    let mut config = (*turn_context.config).clone();
+    config.context_mode = crate::config::ContextMode::Vanilla;
+    config.include_apps_instructions = true;
+    config.include_skill_instructions = true;
+    config.include_environment_context = true;
+    turn_context.config = Arc::new(config);
+    turn_context.developer_instructions = Some("VANILLA_DEVELOPER_INSTRUCTIONS_MARKER".to_string());
+    turn_context.user_instructions = Some("VANILLA_USER_INSTRUCTIONS_MARKER".to_string());
+    turn_context.personality = Some(codex_protocol::config_types::Personality::Pragmatic);
+    let mut outcome = SkillLoadOutcome::default();
+    outcome.skills = vec![SkillMetadata {
+        name: "vanilla-repo-skill".to_string(),
+        description: "VANILLA_SKILL_DESCRIPTION_MARKER".to_string(),
+        short_description: None,
+        interface: None,
+        dependencies: None,
+        policy: None,
+        path_to_skills_md: test_path_buf("/tmp/vanilla-repo-skill/SKILL.md").abs(),
+        scope: SkillScope::Repo,
+    }];
+    turn_context.turn_skills = TurnSkillsContext::new(Arc::new(outcome));
+
+    let initial_context = session.build_initial_context(&turn_context).await;
+    let visible_text = developer_input_texts(&initial_context)
+        .into_iter()
+        .chain(user_input_texts(&initial_context))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!visible_text.contains("VANILLA_DEVELOPER_INSTRUCTIONS_MARKER"));
+    assert!(!visible_text.contains("VANILLA_USER_INSTRUCTIONS_MARKER"));
+    assert!(!visible_text.contains("vanilla-repo-skill"));
+    assert!(!visible_text.contains("VANILLA_SKILL_DESCRIPTION_MARKER"));
+    assert!(!visible_text.contains("<environment_context>"));
+}
+
 #[test]
 fn emit_thread_start_skill_metrics_records_enabled_kept_and_truncated_values() {
     let session_telemetry = test_session_telemetry_without_metadata();

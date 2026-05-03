@@ -262,6 +262,7 @@ use codex_core::ThreadConfigSnapshot;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_core::config::ConfigOverrides;
+use codex_core::config::ContextMode as CoreContextMode;
 use codex_core::config::NetworkProxyAuditMetadata;
 use codex_core::config::edit::ConfigEdit;
 use codex_core::config::edit::ConfigEditsBuilder;
@@ -706,6 +707,9 @@ fn environment_selection_error_message(err: CodexErr) -> String {
 
 impl CodexMessageProcessor {
     async fn instruction_sources_from_config(config: &Config) -> Vec<AbsolutePathBuf> {
+        if !config.context_mode.includes_context_enrichment() {
+            return Vec::new();
+        }
         codex_core::AgentsMdManager::new(config)
             .instruction_sources(LOCAL_FS.as_ref())
             .await
@@ -2510,6 +2514,7 @@ impl CodexMessageProcessor {
             service_name,
             base_instructions,
             developer_instructions,
+            context_mode,
             dynamic_tools,
             mock_experimental_field: _mock_experimental_field,
             experimental_raw_events,
@@ -2546,6 +2551,7 @@ impl CodexMessageProcessor {
             permissions,
             base_instructions,
             developer_instructions,
+            context_mode,
             personality,
         );
         typesafe_overrides.ephemeral = ephemeral;
@@ -2605,6 +2611,7 @@ impl CodexMessageProcessor {
             /*permissions*/ None,
             /*base_instructions*/ None,
             /*developer_instructions*/ None,
+            /*context_mode*/ None,
             /*personality*/ None,
         );
         let config = self
@@ -2975,6 +2982,7 @@ impl CodexMessageProcessor {
         permissions: Option<PermissionProfileSelectionParams>,
         base_instructions: Option<String>,
         developer_instructions: Option<String>,
+        context_mode: Option<codex_app_server_protocol::ContextMode>,
         personality: Option<Personality>,
     ) -> ConfigOverrides {
         let mut overrides = ConfigOverrides {
@@ -2991,6 +2999,10 @@ impl CodexMessageProcessor {
             main_execve_wrapper_exe: self.arg0_paths.main_execve_wrapper_exe.clone(),
             base_instructions,
             developer_instructions,
+            context_mode: context_mode.map(|mode| match mode.to_core() {
+                codex_protocol::config_types::ContextMode::Default => CoreContextMode::Default,
+                codex_protocol::config_types::ContextMode::Vanilla => CoreContextMode::Vanilla,
+            }),
             personality,
             ..Default::default()
         };
@@ -4355,6 +4367,7 @@ impl CodexMessageProcessor {
             config: mut request_overrides,
             base_instructions,
             developer_instructions,
+            context_mode,
             personality,
             exclude_turns,
             persist_extended_history,
@@ -4389,6 +4402,7 @@ impl CodexMessageProcessor {
             permissions,
             base_instructions,
             developer_instructions,
+            context_mode,
             personality,
         );
         self.load_and_apply_persisted_resume_metadata(
@@ -4957,6 +4971,7 @@ impl CodexMessageProcessor {
             config: cli_overrides,
             base_instructions,
             developer_instructions,
+            context_mode,
             ephemeral,
             exclude_turns,
             persist_extended_history,
@@ -5021,6 +5036,7 @@ impl CodexMessageProcessor {
                 permissions,
                 base_instructions,
                 developer_instructions,
+                context_mode,
                 /*personality*/ None,
             );
             typesafe_overrides.ephemeral = ephemeral.then_some(true);
@@ -8748,6 +8764,10 @@ fn collect_resume_override_mismatches(
             "developerInstructions override was provided and ignored while running".to_string(),
         );
     }
+    if request.context_mode.is_some() {
+        mismatch_details
+            .push("contextMode override was provided and ignored while running".to_string());
+    }
     if request.persist_extended_history {
         mismatch_details.push(
             "persistExtendedHistory override was provided and ignored while running".to_string(),
@@ -10537,6 +10557,7 @@ mod tests {
             config: None,
             base_instructions: None,
             developer_instructions: None,
+            context_mode: None,
             personality: None,
             exclude_turns: false,
             persist_extended_history: false,
@@ -10559,6 +10580,35 @@ mod tests {
         assert_eq!(
             collect_resume_override_mismatches(&request, &config_snapshot),
             vec!["service_tier requested=Some(Fast) active=Some(Flex)".to_string()]
+        );
+    }
+
+    #[test]
+    fn collect_resume_override_mismatches_includes_context_mode() {
+        let cwd = test_path_buf("/tmp").abs();
+        let request = ThreadResumeParams {
+            thread_id: "thread-1".to_string(),
+            context_mode: Some(codex_app_server_protocol::ContextMode::Vanilla),
+            ..ThreadResumeParams::default()
+        };
+        let config_snapshot = ThreadConfigSnapshot {
+            model: "gpt-5".to_string(),
+            model_provider_id: "openai".to_string(),
+            service_tier: None,
+            approval_policy: codex_protocol::protocol::AskForApproval::OnRequest,
+            approvals_reviewer: codex_protocol::config_types::ApprovalsReviewer::User,
+            permission_profile: codex_protocol::models::PermissionProfile::Disabled,
+            active_permission_profile: None,
+            cwd,
+            ephemeral: false,
+            reasoning_effort: None,
+            personality: None,
+            session_source: SessionSource::Cli,
+        };
+
+        assert_eq!(
+            collect_resume_override_mismatches(&request, &config_snapshot),
+            vec!["contextMode override was provided and ignored while running".to_string()]
         );
     }
 
